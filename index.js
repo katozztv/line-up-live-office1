@@ -20,12 +20,7 @@ const config = {
 const app = express();
 app.use(cors());
 
-// Serve static images (Local temp for now)
-const imagesDir = path.join(__dirname, 'public', 'images');
-if (!fs.existsSync(imagesDir)) {
-  fs.mkdirSync(imagesDir, { recursive: true });
-}
-app.use('/images', express.static(imagesDir));
+// Local temp image storage removed to support Vercel Serverless
 
 app.post('/webhook', line.middleware(config), async (req, res) => {
   try {
