@@ -27,17 +27,17 @@ if (!fs.existsSync(imagesDir)) {
 }
 app.use('/images', express.static(imagesDir));
 
-// Memory cache for pairing text and multiple images
-const pendingActions = {};
-
-app.post('/webhook', line.middleware(config), (req, res) => {
-  Promise
-    .all(req.body.events.map(handleEvent))
-    .then((result) => res.json(result))
-    .catch((err) => {
-      console.error(err);
-      res.status(500).end();
-    });
+app.post('/webhook', line.middleware(config), async (req, res) => {
+  try {
+    const results = [];
+    for (const event of req.body.events) {
+      results.push(await handleEvent(event));
+    }
+    res.json(results);
+  } catch (err) {
+    console.error(err);
+    res.status(500).end();
+  }
 });
 
 async function handleEvent(event) {
@@ -45,43 +45,21 @@ async function handleEvent(event) {
 
   const userId = event.source.userId;
   const now = Date.now();
-
-  if (!pendingActions[userId]) {
-    pendingActions[userId] = {
-      imageUrls: [],
-      status: null,
-      diamonds: 0,
-      replyToken: null,
-      timer: null
-    };
-  }
-
   const headers = { Authorization: `Bearer ${config.channelAccessToken}` };
-  const userAction = pendingActions[userId];
-
-  // Clear existing timer if any
-  if (userAction.timer) {
-    clearTimeout(userAction.timer);
-    userAction.timer = null;
-  }
-
-  // Always keep the latest reply token available
-  userAction.replyToken = event.replyToken;
 
   try {
-    if (!userAction.displayName) {
-      try {
-        let profileUrl = `https://api.line.me/v2/bot/profile/${userId}`;
-        if (event.source.groupId) {
-          profileUrl = `https://api.line.me/v2/bot/group/${event.source.groupId}/member/${userId}`;
-        }
-        const profileRes = await axios.get(profileUrl, { headers });
-        userAction.displayName = profileRes.data.displayName;
-        if (profileRes.data.pictureUrl) userAction.avatarUrl = profileRes.data.pictureUrl;
-      } catch (e) {
-        userAction.displayName = 'พนักงาน';
-        userAction.avatarUrl = 'https://i.pravatar.cc/150';
+    let displayName = 'พนักงาน';
+    let avatarUrl = 'https://i.pravatar.cc/150';
+    try {
+      let profileUrl = `https://api.line.me/v2/bot/profile/${userId}`;
+      if (event.source.groupId) {
+        profileUrl = `https://api.line.me/v2/bot/group/${event.source.groupId}/member/${userId}`;
       }
+      const profileRes = await axios.get(profileUrl, { headers });
+      displayName = profileRes.data.displayName;
+      if (profileRes.data.pictureUrl) avatarUrl = profileRes.data.pictureUrl;
+    } catch (e) {
+      console.error("Profile fetch error:", e.message);
     }
 
     if (event.message.type === 'text') {
@@ -91,100 +69,109 @@ async function handleEvent(event) {
       else if (text.includes('ออก')) status = 'out';
       
       if (status) {
-        userAction.status = status;
-        userAction.time = now;
-        
-        // Parse diamonds if checking out
+        let diamonds = 0;
         if (status === 'out') {
           const diamondMatch = text.match(/เพชร\s*([0-9,\.]+)\s*([kK]?)/);
           if (diamondMatch) {
             let numStr = diamondMatch[1].replace(/,/g, '');
             let num = parseFloat(numStr);
-            if (diamondMatch[2].toLowerCase() === 'k') {
-              num = num * 1000;
-            }
-            userAction.diamonds = Math.round(num);
+            if (diamondMatch[2].toLowerCase() === 'k') num = num * 1000;
+            diamonds = Math.round(num);
           }
+        }
+
+        const fifteenMinsAgo = Date.now() - (15 * 60 * 1000);
+        const { data: pending } = await supabase
+          .from(tableName)
+          .select('*')
+          .eq('userId', userId)
+          .eq('status', 'pending')
+          .gte('timestamp', fifteenMinsAgo)
+          .order('timestamp', { ascending: false })
+          .limit(1)
+          .single();
+
+        if (pending) {
+          const actionDate = new Date();
+          const timeString = actionDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false }) + ' น.';
+          const dateString = actionDate.toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: 'numeric' });
+
+          await supabase.from(tableName).update({
+            status: status,
+            diamonds: diamonds,
+            time: timeString,
+            date: dateString,
+            timestamp: actionDate.getTime()
+          }).eq('id', pending.id);
+
+          const statusText = status === 'in' ? 'เข้างาน' : 'ออกงาน';
+          const diamondText = diamonds > 0 ? ` (ได้เพชร ${diamonds.toLocaleString()})` : '';
+          const photosCount = pending.checkinPhotos.length;
+
+          await axios.post('https://api.line.me/v2/bot/message/reply', {
+            replyToken: event.replyToken,
+            messages: [{
+              type: 'text',
+              text: `บันทึกเวลา "${statusText}" ให้คุณ ${displayName} เรียบร้อยครับ\nแนบรูปทั้งหมด ${photosCount} รูป${diamondText}`
+            }]
+          }, { headers: { ...headers, 'Content-Type': 'application/json' } });
+        } else {
+          await axios.post('https://api.line.me/v2/bot/message/reply', {
+            replyToken: event.replyToken,
+            messages: [{
+              type: 'text',
+              text: `กรุณาส่งรูปถ่ายหน้างานก่อนพิมพ์ "${text}" ครับ 📸`
+            }]
+          }, { headers: { ...headers, 'Content-Type': 'application/json' } });
         }
       }
     } else if (event.message.type === 'image') {
       const contentUrl = `https://api-data.line.me/v2/bot/message/${event.message.id}/content`;
       const imageRes = await axios.get(contentUrl, { headers, responseType: 'arraybuffer' });
-      
       const filename = `${now}-${event.message.id}.jpg`;
       
       const { data, error } = await supabase.storage
         .from('checkin_photos')
-        .upload(filename, imageRes.data, {
-          contentType: 'image/jpeg',
-          upsert: true
-        });
+        .upload(filename, imageRes.data, { contentType: 'image/jpeg' });
 
       if (error) {
-        console.error('Error uploading image to Supabase:', error);
+        console.error('Error uploading image:', error);
+        return;
+      }
+
+      const { data: publicUrlData } = supabase.storage.from('checkin_photos').getPublicUrl(filename);
+      const imageUrl = publicUrlData.publicUrl;
+
+      const fifteenMinsAgo = Date.now() - (15 * 60 * 1000);
+      const { data: pending } = await supabase
+        .from(tableName)
+        .select('*')
+        .eq('userId', userId)
+        .eq('status', 'pending')
+        .gte('timestamp', fifteenMinsAgo)
+        .order('timestamp', { ascending: false })
+        .limit(1)
+        .single();
+
+      if (pending) {
+        const newPhotos = [...(pending.checkinPhotos || []), imageUrl];
+        await supabase.from(tableName).update({ checkinPhotos: newPhotos }).eq('id', pending.id);
       } else {
-        const { data: publicUrlData } = supabase.storage
-          .from('checkin_photos')
-          .getPublicUrl(filename);
-          
-        userAction.imageUrls.push(publicUrlData.publicUrl);
+        await supabase.from(tableName).insert([{
+          userId: userId,
+          name: displayName,
+          employeePhoto: avatarUrl,
+          status: 'pending',
+          checkinPhotos: [imageUrl],
+          timestamp: Date.now(),
+          diamonds: 0,
+          verificationStatus: 'none',
+          verified: false,
+          time: '',
+          date: ''
+        }]);
       }
     }
-
-    // Set a 5-second timer to finalize the action
-    userAction.timer = setTimeout(async () => {
-      const finalAction = pendingActions[userId];
-      if (finalAction && finalAction.status && finalAction.imageUrls.length > 0) {
-        
-        const actionDate = new Date();
-        const timeString = actionDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false }) + ' น.';
-        const dateString = actionDate.toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: 'numeric' });
-
-        const newLog = {
-          userId: userId,
-          name: finalAction.displayName,
-          time: timeString,
-          date: dateString,
-          status: finalAction.status,
-          diamonds: finalAction.diamonds || 0,
-          employeePhoto: finalAction.avatarUrl,
-          checkinPhotos: finalAction.imageUrls,
-          timestamp: actionDate.getTime(),
-          verificationStatus: 'none',
-          verified: false
-        };
-
-        // Insert to Supabase
-        const { data, error } = await supabase
-          .from(tableName)
-          .insert([newLog]);
-          
-        if (error) {
-          console.error("Error inserting to Supabase:", error);
-        } else {
-          console.log("Inserted to Supabase successfully.");
-        }
-
-        const statusText = newLog.status === 'in' ? 'เข้างาน' : 'ออกงาน';
-        const diamondText = newLog.diamonds > 0 ? ` (ได้เพชร ${newLog.diamonds.toLocaleString()})` : '';
-        const photosCount = finalAction.imageUrls.length;
-
-        try {
-          await axios.post('https://api.line.me/v2/bot/message/reply', {
-            replyToken: finalAction.replyToken,
-            messages: [{
-              type: 'text',
-              text: `บันทึกเวลา "${statusText}" ให้คุณ ${finalAction.displayName} เรียบร้อยครับ\nแนบรูปทั้งหมด ${photosCount} รูป${diamondText}`
-            }]
-          }, { headers: { ...headers, 'Content-Type': 'application/json' } });
-        } catch(e) {
-          console.error("Reply error:", e.response?.data || e.message);
-        }
-
-        delete pendingActions[userId];
-      }
-    }, 5000);
-
   } catch (error) {
     console.error('Error handling event:', error);
   }
@@ -194,6 +181,7 @@ app.get('/logs', async (req, res) => {
   const { data, error } = await supabase
     .from(tableName)
     .select('*')
+    .neq('status', 'pending')
     .order('timestamp', { ascending: false });
     
   if (error) {
