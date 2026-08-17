@@ -109,19 +109,26 @@ async function handleEvent(event) {
       }
     } else if (event.message.type === 'image') {
       const contentUrl = `https://api-data.line.me/v2/bot/message/${event.message.id}/content`;
-      const imageRes = await axios.get(contentUrl, { headers, responseType: 'stream' });
+      const imageRes = await axios.get(contentUrl, { headers, responseType: 'arraybuffer' });
       
       const filename = `${now}-${event.message.id}.jpg`;
-      const filepath = path.join(imagesDir, filename);
-      const writable = fs.createWriteStream(filepath);
       
-      await new Promise((resolve, reject) => {
-        imageRes.data.pipe(writable);
-        imageRes.data.on('end', () => resolve());
-        imageRes.data.on('error', reject);
-      });
+      const { data, error } = await supabase.storage
+        .from('checkin_photos')
+        .upload(filename, imageRes.data, {
+          contentType: 'image/jpeg',
+          upsert: true
+        });
 
-      userAction.imageUrls.push(`http://localhost:3000/images/${filename}`);
+      if (error) {
+        console.error('Error uploading image to Supabase:', error);
+      } else {
+        const { data: publicUrlData } = supabase.storage
+          .from('checkin_photos')
+          .getPublicUrl(filename);
+          
+        userAction.imageUrls.push(publicUrlData.publicUrl);
+      }
     }
 
     // Set a 5-second timer to finalize the action
