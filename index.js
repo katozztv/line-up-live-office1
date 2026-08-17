@@ -88,8 +88,8 @@ async function handleEvent(event) {
 
         if (pending) {
           const actionDate = new Date();
-          const timeString = actionDate.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', hour12: false }) + ' น.';
-          const dateString = actionDate.toLocaleDateString('th-TH', { day: '2-digit', month: 'short', year: 'numeric' });
+          const timeString = actionDate.toLocaleTimeString('th-TH', { timeZone: 'Asia/Bangkok', hour: '2-digit', minute: '2-digit', hour12: false }) + ' น.';
+          const dateString = actionDate.toLocaleDateString('th-TH', { timeZone: 'Asia/Bangkok', day: '2-digit', month: 'short', year: 'numeric' });
 
           await supabase.from(tableName).update({
             status: status,
