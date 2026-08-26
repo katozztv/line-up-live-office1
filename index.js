@@ -66,12 +66,14 @@ async function handleEvent(event) {
       if (status) {
         let diamonds = 0;
         if (status === 'out') {
-          const diamondMatch = text.match(/เพชร\s*([0-9,\.]+)\s*([kK]?)/);
+          // รองรับคำผิด (เพชร, เพรช, เพร็ช, เพ็ชร, เพจ, เพช) และรองรับการพิมพ์ตัวเลขก่อนหรือหลังก็ได้
+          const regex = /(?:เพชร|เพรช|เพร็ช|เพ็ชร|เพจ|เพช)\s*([0-9,\.]+)\s*([kK]?)|([0-9,\.]+)\s*([kK]?)\s*(?:เพชร|เพรช|เพร็ช|เพ็ชร|เพจ|เพช)/i;
+          const diamondMatch = text.match(regex);
           if (diamondMatch) {
-            let numStr = diamondMatch[1].replace(/,/g, '');
+            let numStr = (diamondMatch[1] || diamondMatch[3]).replace(/,/g, '');
             let num = parseFloat(numStr);
-            if (diamondMatch[2].toLowerCase() === 'k') num = num * 1000;
-            diamonds = Math.round(num);
+            const kMultiplier = (diamondMatch[2] || diamondMatch[4] || '').toLowerCase() === 'k' ? 1000 : 1;
+            diamonds = Math.round(num * kMultiplier);
           }
         }
 
